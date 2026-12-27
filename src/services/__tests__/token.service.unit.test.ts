@@ -3,6 +3,8 @@ import pool from '../../config/database';
 import { JwtUtils } from '../../utils/jwt.utils';
 import config from '../../config';
 import jwt from 'jsonwebtoken';
+import { EmailService } from '../email.service';
+import { SocketService } from '../socket.service';
 
 jest.mock('../../config/database', () => {
   const mClient = {
@@ -33,6 +35,13 @@ jest.mock('../socket.service', () => ({
   }
 }));
 
+jest.mock('../cache.service', () => ({
+  CacheService: {
+    invalidatePattern: jest.fn().mockResolvedValue(undefined),
+    set: jest.fn().mockResolvedValue(undefined),
+  }
+}));
+
 jest.mock('../email.service', () => {
   return {
     EmailService: jest.fn().mockImplementation(() => ({
@@ -40,6 +49,8 @@ jest.mock('../email.service', () => {
     }))
   };
 });
+
+const mockEmailService = (EmailService as unknown as jest.Mock).mock.results[0].value;
 
 jest.mock('../../config', () => {
   return {
@@ -145,6 +156,46 @@ describe('TokenService', () => {
       expect(pool.query).toHaveBeenCalledWith(
         expect.stringContaining('UPDATE refresh_tokens SET revoked_at = NOW() WHERE family_id = $1'),
         ['family-1']
+      );
+    });
+  });
+
+  describe('enforceSessionLimit', () => {
+    it('should HTML-escape deviceName and ipAddress in the security-alert email HTML body', async () => {
+      const deviceName = '<script>alert("xss")</script> & \'dev\'';
+      const ipAddress = '1.2.3.4"><img src=x onerror=alert(1)>';
+
+      (pool.query as jest.Mock)
+        .mockResolvedValueOnce({ rows: [{ id: 'old-session' }] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      await TokenService.enforceSessionLimit('user1', 1, 'test@test.com', {
+        deviceName,
+        ipAddress,
+      });
+
+      expect(mockEmailService.sendEmail).toHaveBeenCalledTimes(1);
+      const emailArg = mockEmailService.sendEmail.mock.calls[0][0];
+
+      expect(emailArg.htmlContent).not.toContain('<script>');
+      expect(emailArg.htmlContent).not.toContain('<img');
+      expect(emailArg.htmlContent).toContain(
+        '&lt;script&gt;alert(&quot;xss&quot;)&lt;&#x2F;script&gt; &amp; &#x27;dev&#x27;',
+      );
+      expect(emailArg.htmlContent).toContain(
+        '1.2.3.4&quot;&gt;&lt;img src&#x3D;x onerror&#x3D;alert(1)&gt;',
+      );
+
+      expect(emailArg.textContent).toContain(deviceName);
+      expect(emailArg.textContent).toContain(ipAddress);
+
+      expect(SocketService.emitToUser).toHaveBeenCalledWith(
+        'user1',
+        'session:revoked',
+        expect.objectContaining({
+          newLoginDevice: deviceName,
+          newLoginIp: ipAddress,
+        }),
       );
     });
   });

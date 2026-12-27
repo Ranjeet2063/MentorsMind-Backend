@@ -5,6 +5,7 @@ import { SocketService } from './socket.service';
 import { EmailService } from './email.service';
 import { CacheService } from './cache.service';
 import { revocationCacheKey, REVOCATION_CACHE_TTL } from '../middleware/auth.middleware';
+import { escapeHtml } from '../utils/sanitization.utils';
 import jwt from 'jsonwebtoken';
 
 const emailService = new EmailService();
@@ -285,6 +286,9 @@ export const TokenService = {
 
       // Send email notification if the caller supplied the user's email
       if (userEmail) {
+        const safeDeviceName = escapeHtml(deviceName);
+        const safeIpAddress = escapeHtml(ipAddress);
+
         await emailService
           .sendEmail({
             to: [userEmail],
@@ -294,8 +298,8 @@ export const TokenService = {
               <p>A new login was detected on your account, and your oldest active session
               was automatically signed out to keep you within the session limit.</p>
               <ul>
-                <li><strong>New login device:</strong> ${deviceName}</li>
-                <li><strong>New login IP:</strong> ${ipAddress}</li>
+                <li><strong>New login device:</strong> ${safeDeviceName}</li>
+                <li><strong>New login IP:</strong> ${safeIpAddress}</li>
               </ul>
               <p>If this wasn't you, please change your password immediately and
               revoke all active sessions from your account settings.</p>
