@@ -211,13 +211,29 @@ export const AuthService = {
     });
 
     const { SessionManagerService } = await import('./sessionManager.service');
-    await SessionManagerService.createSession({
-      userId,
-      refreshToken: tokens.refreshToken,
-      ipAddress: ipAddress ?? null,
-      userAgent: userAgent ?? null,
-      userEmail: email,
-    }).catch(() => { });
+    try {
+      await SessionManagerService.createSession({
+        userId,
+        refreshToken: tokens.refreshToken,
+        ipAddress: ipAddress ?? null,
+        userAgent: userAgent ?? null,
+        userEmail: email,
+      });
+    } catch (error) {
+      logger.error('Failed to create session on login', {
+        userId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      try {
+        await TokenService.revokeRefreshToken(tokens.refreshToken);
+      } catch (revokeError) {
+        logger.error('Failed to revoke refresh token after session creation failure', {
+          userId,
+          error: revokeError instanceof Error ? revokeError.message : String(revokeError),
+        });
+      }
+      throw error;
+    }
 
     await this.logAuthAttempt(userId, email, true, 'Login successful', ipAddress, userAgent);
 

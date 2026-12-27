@@ -1,6 +1,8 @@
 import { AuthService } from '../auth.service';
 import pool from '../../config/database';
 import { TokenService } from '../token.service';
+import { SessionManagerService } from '../sessionManager.service';
+import { logger } from '../../utils/logger.utils';
 import bcrypt from 'bcryptjs';
 
 jest.mock('../../config/database', () => ({
@@ -78,6 +80,61 @@ describe('AuthService', () => {
 
       await expect(AuthService.login({ email: 'test@test.com', password: 'Wrong' }))
         .rejects.toThrow('Invalid email or password');
+    });
+
+    it('logs, revokes the refresh token, and rethrows if createSession fails', async () => {
+      (pool.query as jest.Mock).mockResolvedValue({
+        rows: [{ id: 'user-1', role: 'learner', status: 'active', password_hash: 'hash' }]
+      });
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+      (TokenService.issueTokens as jest.Mock).mockResolvedValue({ accessToken: 'acc', refreshToken: 'ref' });
+      (TokenService.revokeRefreshToken as jest.Mock).mockResolvedValue(undefined);
+      const createSessionSpy = jest
+        .spyOn(SessionManagerService, 'createSession')
+        .mockRejectedValueOnce(new Error('DB down'));
+      const loggerErrorSpy = jest.spyOn(logger, 'error').mockImplementation(() => {});
+
+      try {
+        await expect(
+          AuthService.login({ email: 'test@test.com', password: 'Password123!' })
+        ).rejects.toThrow('DB down');
+
+        expect(loggerErrorSpy).toHaveBeenCalledWith('Failed to create session on login', {
+          userId: 'user-1',
+          error: 'DB down',
+        });
+        expect(TokenService.revokeRefreshToken).toHaveBeenCalledWith('ref');
+      } finally {
+        createSessionSpy.mockRestore();
+        loggerErrorSpy.mockRestore();
+      }
+    });
+
+    it('logs revocation failure and still rethrows original createSession error', async () => {
+      (pool.query as jest.Mock).mockResolvedValue({
+        rows: [{ id: 'user-1', role: 'learner', status: 'active', password_hash: 'hash' }]
+      });
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+      (TokenService.issueTokens as jest.Mock).mockResolvedValue({ accessToken: 'acc', refreshToken: 'ref' });
+      (TokenService.revokeRefreshToken as jest.Mock).mockRejectedValueOnce(new Error('revoke failed'));
+      const createSessionSpy = jest
+        .spyOn(SessionManagerService, 'createSession')
+        .mockRejectedValueOnce(new Error('DB down'));
+      const loggerErrorSpy = jest.spyOn(logger, 'error').mockImplementation(() => {});
+
+      try {
+        await expect(
+          AuthService.login({ email: 'test@test.com', password: 'Password123!' })
+        ).rejects.toThrow('DB down');
+
+        expect(loggerErrorSpy).toHaveBeenCalledWith(
+          'Failed to revoke refresh token after session creation failure',
+          { userId: 'user-1', error: 'revoke failed' },
+        );
+      } finally {
+        createSessionSpy.mockRestore();
+        loggerErrorSpy.mockRestore();
+      }
     });
   });
 
